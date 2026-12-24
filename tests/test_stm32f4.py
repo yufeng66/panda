@@ -76,27 +76,32 @@ class TestCanInit(unittest.TestCase):
 #define HARNESS_STATUS_FLIPPED 2U
 #define REGISTER_INTERRUPT(...)
 #define CANIF_FROM_CAN_NUM(n) (&cans[n])
-typedef struct { int irq; } CAN_TypeDef;
+#define CAN_TSR_ABRQ0 0x80U
+typedef struct { int irq; unsigned TSR; } CAN_TypeDef;
 static CAN_TypeDef cans[3];
+static unsigned aborted_before_restart;
 static struct { unsigned status; } harness;
 static bool power_save_enabled;
 static void llcan_irq_disable(CAN_TypeDef *can) { can->irq = 0; }
 static bool llcan_init(CAN_TypeDef *can) { can->irq = 1; return true; }
-static bool can_set_speed(uint8_t number) { (void)number; return true; }
+// the controller restarts in here: the abort of a waiting frame must be requested before
+static bool can_set_speed(uint8_t number) { aborted_before_restart += (cans[number].TSR == CAN_TSR_ABRQ0) ? 1U : 0U; return true; }
 static void process_can(uint8_t number) { (void)number; }
 """ + can_init + """
 int main(void) {
   for (unsigned saving = 0U; saving < 2U; saving++) {
     for (harness.status = 1U; harness.status <= 2U; harness.status++) {
       power_save_enabled = (saving != 0U);
-      for (uint8_t i = 0U; i < 3U; i++) (void)can_init(i);
+      for (uint8_t i = 0U; i < 3U; i++) { cans[i].TSR = 0U; (void)can_init(i); }
       printf("%d%d%d ", cans[0].irq, cans[1].irq, cans[2].irq);
     }
   }
+  printf("%u", aborted_before_restart);
   return 0;
 }
 """)
-    self.assertEqual(out, ["111", "111", "100", "001"])
+    # the last number: every one of the 12 restarts cancelled a frame that waits in the send mailbox first
+    self.assertEqual(out, ["111", "111", "100", "001", "12"])
 
 
 if __name__ == "__main__":

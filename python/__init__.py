@@ -131,6 +131,7 @@ class Panda:
 
   # from https://github.com/commaai/openpilot/blob/103b4df18cbc38f4129555ab8b15824d1a672bdf/cereal/log.capnp#L648
   HW_TYPE_UNKNOWN = b'\x00'
+  HW_TYPE_DOS = b'\x06'
   HW_TYPE_RED_PANDA = b'\x07'
   HW_TYPE_TRES = b'\x09'
   HW_TYPE_CUATRO = b'\x0a'
@@ -153,9 +154,10 @@ class Panda:
   HEALTH_FLAG_HEARTBEAT_DISABLED = 1 << 9
 
   H7_DEVICES = [HW_TYPE_RED_PANDA, HW_TYPE_TRES, HW_TYPE_CUATRO, HW_TYPE_BODY]
-  SUPPORTED_DEVICES = H7_DEVICES
+  F4_DEVICES = [HW_TYPE_DOS]
+  SUPPORTED_DEVICES = H7_DEVICES + F4_DEVICES
 
-  INTERNAL_DEVICES = (HW_TYPE_TRES, HW_TYPE_CUATRO)
+  INTERNAL_DEVICES = (HW_TYPE_DOS, HW_TYPE_TRES, HW_TYPE_CUATRO)
 
   HARNESS_STATUS_NC = 0
   HARNESS_STATUS_NORMAL = 1
@@ -276,7 +278,7 @@ class Panda:
 
   @classmethod
   def usb_connect(cls, serial, claim=True, no_error=False):
-    handle, usb_serial, bootstub = None, None, None
+    handle, usb_serial, bootstub, bootstub_hw_type = None, None, None, None
     context = usb1.USBContext()
     context.open()
     try:
@@ -302,13 +304,19 @@ class Panda:
               handle.claimInterface(0)
               # handle.setInterfaceAltSetting(0, 0)  # Issue in USB stack
 
+            if bootstub:
+              # the high byte is the hardware type, 0x2300 is the constant from before it was set
+              bcd = device.getbcdDevice()
+              if type(bcd) is int and 0 <= bcd <= 0xffff and bcd != 0x2300:
+                bootstub_hw_type = bytes([bcd >> 8])
+
             break
     except Exception:
       logger.exception("USB connect error")
 
     usb_handle = None
     if handle is not None:
-      usb_handle = PandaUsbHandle(handle)
+      usb_handle = PandaUsbHandle(handle, bootstub_hw_type=bootstub_hw_type)
     else:
       context.close()
 
@@ -446,8 +454,9 @@ class Panda:
       logger.info("flash: already up to date")
       return
 
+    mcu_type = self.get_mcu_type()
     if not fn:
-      fn = os.path.join(FW_PATH, McuType.H7.config.app_fn)
+      fn = os.path.join(FW_PATH, mcu_type.config.app_fn)
     assert os.path.isfile(fn)
     logger.debug("flash: main version is %s", self.get_version())
     if not self.bootstub:
@@ -462,7 +471,7 @@ class Panda:
     logger.debug("flash: bootstub version is %s", self.get_version())
 
     # do flash
-    Panda.flash_static(self._handle, code, mcu_type=McuType.H7)
+    Panda.flash_static(self._handle, code, mcu_type=mcu_type)
 
     # reconnect
     if reconnect:
@@ -513,7 +522,7 @@ class Panda:
   def up_to_date(self, fn=None) -> bool:
     current = self.get_signature()
     if fn is None:
-      fn = os.path.join(FW_PATH, McuType.H7.config.app_fn)
+      fn = os.path.join(FW_PATH, self.get_mcu_type().config.app_fn)
     expected = Panda.get_signature_from_firmware(fn)
     return (current == expected)
 
@@ -622,7 +631,22 @@ class Panda:
     return bytes(part_1 + part_2)
 
   def get_type(self):
-    return self._handle.controlRead(Panda.REQUEST_IN, 0xc1, 0, 0, 0x40)
+    hw_type = self._handle.controlRead(Panda.REQUEST_IN, 0xc1, 0, 0, 0x40)
+    # old USB bootstubs don't have this request and answer with the flasher's default response,
+    # their hardware type is only in the USB descriptor
+    if (self.bootstub and isinstance(self._handle, PandaUsbHandle) and hw_type is not None and
+        hw_type.startswith(b"\xff\x00\xc1\x3e\xde\xad\xd0\x0d") and
+        self._handle.bootstub_hw_type in self.SUPPORTED_DEVICES):
+      return self._handle.bootstub_hw_type
+    return hw_type
+
+  def get_mcu_type(self) -> McuType:
+    hw_type = self.get_type()
+    if hw_type in self.F4_DEVICES:
+      return McuType.F4
+    if hw_type in self.H7_DEVICES:
+      return McuType.H7
+    raise ValueError(f"Unknown HW: {hw_type}")
 
   def get_packets_versions(self):
     dat = self._handle.controlRead(Panda.REQUEST_IN, 0xdd, 0, 0, 8)
@@ -650,7 +674,7 @@ class Panda:
     return self._serial
 
   def get_dfu_serial(self):
-    return PandaDFU.st_serial_to_dfu_serial(self._serial, McuType.H7)
+    return PandaDFU.st_serial_to_dfu_serial(self._serial, self.get_mcu_type())
 
   def get_uid(self):
     """

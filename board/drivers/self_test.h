@@ -1,6 +1,6 @@
 #ifndef BOARD_DRIVERS_SELF_TEST_H
 #define BOARD_DRIVERS_SELF_TEST_H
-
+#ifdef STM32H7 // in place of an empty line, the H7 image holds the line numbers of the faults below
 #include "board/crc.h"
 
 // UM2331 CPU_SM_0, RAM_SM_0/7/8, FLASH_SM_0/7/9
@@ -380,4 +380,5 @@ void self_test_tick(void) {
   }
 }
 
+#endif  // STM32H7
 #endif  // BOARD_DRIVERS_SELF_TEST_H

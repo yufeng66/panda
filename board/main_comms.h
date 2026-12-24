@@ -54,8 +54,12 @@ static int get_health_pkt(void *dat) {
 
   health->sound_output_level_pkt = sound_output_level;
 
+  #ifdef STM32F4
+  health->temperature_pkt = 0U; // no driver for the temperature sensor
+  #else
   float temperature_encoded = (CLAMP(dts_get_temperature(), -40.0f, 214.5f) + 40.0f) + 0.5f;
   health->temperature_pkt = (uint8_t)temperature_encoded;
+  #endif
 
   health->controls_allowed_sp_pkt = (uint8_t)(((safety.controls_allowed || safety.controls_allowed_lateral) ? 1U : 0U) | (safety.controls_allowed ? 2U : 0U));
 
@@ -68,7 +72,7 @@ void comms_endpoint2_write(const uint8_t *data, uint32_t len) {
   UNUSED(len);
 }
 
-#ifdef ALLOW_DEBUG
+#if defined(ALLOW_DEBUG) && defined(STM32H7)
 static void __attribute__((noinline)) stack_guard_hit(void) {
   volatile uint32_t frame[4];
   frame[0] = 0U;
@@ -105,7 +109,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       resp_len = 2;
       break;
     // **** 0xb5: request deep sleep, wakes on CAN or SBU
-    #ifdef ALLOW_DEBUG
+    #if defined(ALLOW_DEBUG) && defined(STM32H7)
     case 0xb5:
       set_safety_mode(SAFETY_SILENT, 0U);
       set_power_save_state(true);
@@ -237,6 +241,13 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       break;
     // **** 0xdc: set safety mode
     case 0xdc:
+      #ifdef STM32F4
+      // no CAN FD on this chip, SILENT as with any unknown mode
+      if (req->param1 == SAFETY_HYUNDAI_CANFD) {
+        set_safety_mode(SAFETY_SILENT, 0U);
+        break;
+      }
+      #endif
       set_safety_mode(req->param1, (uint16_t)req->param2);
       break;
     // **** 0xdd: get health and CAN packet versions
@@ -281,13 +292,15 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
       // power save only outside car safety modes
       set_power_save_state((req->param1 != 0U) && !is_car_safety_mode(safety_setup.current_safety_mode));
       break;
+    #ifndef STM32F4 // no CAN FD
     // **** 0xe8: set can-fd auto swithing mode
     case 0xe8:
       if (req->param1 < PANDA_CAN_CNT) {
         bus_config[req->param1].canfd_auto = req->param2 > 0U;
       }
       break;
-    #ifdef ALLOW_DEBUG
+    #endif
+    #if defined(ALLOW_DEBUG) && defined(STM32H7)
     // **** 0xea: inject fault, for testing
     case 0xea:
       if (req->param1 < 32U) {
@@ -410,6 +423,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
         heartbeat_disabled = true;
       }
       break;
+    #ifndef STM32F4 // no CAN FD
     // **** 0xf9: set CAN FD data bitrate
     case 0xf9:
       if ((req->param1 < PANDA_CAN_CNT) &&
@@ -429,6 +443,7 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
         UNUSED(ret);
       }
       break;
+    #endif
     default:
       print("NO HANDLER ");
       puth(req->request);

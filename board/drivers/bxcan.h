@@ -215,6 +215,12 @@ bool can_init(uint8_t can_number) {
 
   if (can_number != 0xffU) {
     CAN_TypeDef *CANx = CANIF_FROM_CAN_NUM(can_number);
+
+    // A frame that still waits in the send mailbox would stay there through the restart of the
+    // controller, and go out in the next mode that is not silent. Cancel it. The write changes
+    // nothing when the mailbox is empty: zeros leave the other bits of this register as they are.
+    CANx->TSR = CAN_TSR_ABRQ0;
+
     ret &= can_set_speed(can_number);
     ret &= llcan_init(CANx);
     // in case there are queued up messages
